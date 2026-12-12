@@ -28,6 +28,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Editor editor = new();
     private readonly Dictionary<Slot, (string Name, uint Icon)> descriptions = [];
     private readonly Dictionary<Bar, string> readErrors = [];
+    private Dictionary<uint, ISharedImmediateTexture>? icons;
+    private Dictionary<(string Kind, bool Pvp, int Number), string>? barLabels;
+    private static readonly Vector2[] CrossPositions = [new(1, 2), new(2, 1), new(0, 1), new(1, 0)];
     private readonly (int Id, string Name)[] jobs;
     private Bar source = new(false, 0, false, 1), target = new(false, 0, false, 2);
     private readonly HashSet<int> selected = [];
@@ -66,7 +69,7 @@ public sealed class Plugin : IDalamudPlugin
     private string T(string key) => Loc.Get(settings.Value.Language, key);
     private void Open() => open = true;
     private void Logout(int type, int code) { settings.Flush(); Reset(); owner = 0; }
-    private void Reset() { editor.Reset(); descriptions.Clear(); readErrors.Clear(); selected.Clear(); drag = null; requestApply = false; pending = null; uncertain = false; }
+    private void Reset() { editor.Reset(); descriptions.Clear(); icons?.Clear(); barLabels?.Clear(); readErrors.Clear(); selected.Clear(); drag = null; requestApply = false; pending = null; uncertain = false; }
     private void Fail(Exception ex)
     {
         status = ex is InvalidOperationException ? ex.Message : "Error";
@@ -87,10 +90,9 @@ public sealed class Plugin : IDalamudPlugin
             requestApply = false;
             try
             {
-                var changes = editor.Changes;
-                if (changes.Count == 0) return;
-                game.Check(owner, editor.Guards);
-                game.Check(owner, changes);
+                if (editor.ChangeCount == 0) return;
+                var checks = editor.Prepare(out var changes);
+                game.Check(owner, checks);
                 string? command = changes.Count == 1 && !editor.RequiresLocalWrites ? game.WholeCopyCommand(changes[0], editor.Bars) : null;
                 transaction = Guid.NewGuid().ToString("N");
                 journalPath = Path.Combine(pi.GetPluginConfigDirectory(), "history", DateTime.UtcNow.ToString("yyyy-MM-dd"), transaction + ".jsonl");
@@ -105,7 +107,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             try
             {
-                if (pending.All(c => game.Read(c.Bar).SequenceEqual(c.After))) Complete();
+                if (pending.All(c => game.Matches(c.Bar, c.After))) Complete();
                 else if (Environment.TickCount64 >= deadline) { pending = null; status = "VerifyFailed"; }
             }
             catch (Exception ex) { pending = null; Fail(ex); }
@@ -129,7 +131,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (owner == 0) owner = game.Identity;
         if (readErrors.TryGetValue(bar, out string? error)) throw new InvalidOperationException(error);
-        if (!editor.Bars.Contains(bar))
+        if (!editor.Loaded(bar))
         {
             try { editor.Load(bar, game.Read(bar)); }
             catch (Exception ex) { readErrors[bar] = ex is InvalidOperationException ? ex.Message : "Error"; throw; }
@@ -182,7 +184,7 @@ public sealed class Plugin : IDalamudPlugin
                 historyFiles = Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.jsonl").Skip(historyPage * 20).Take(20).ToArray() : [];
                 historyDirty = false;
             }
-            ImGui.BeginDisabled(!game.Ready || pending != null || requestApply || uncertain || editor.Changes.Count > 0);
+            ImGui.BeginDisabled(!game.Ready || pending != null || requestApply || uncertain || editor.ChangeCount > 0);
             foreach (string file in historyFiles)
             {
                 ImGui.PushID(file); ImGui.TextUnformatted(Path.GetFileNameWithoutExtension(file)); ImGui.SameLine();
@@ -240,12 +242,15 @@ public sealed class Plugin : IDalamudPlugin
             if (i > 1) ImGui.SameLine();
             if (ImGui.Checkbox(i.ToString(), ref value)) { if (value) selected.Add(i); else selected.Remove(i); }
         }
-        if (ImGui.Button(T("Batch"))) foreach (int n in selected.Order()) Transfer(source, -1, target with { Number = n }, -1, false);
-        foreach (int n in selected.Order())
+        if (ImGui.Button(T("Batch")))
+            for (int n = 1; n <= (target.Cross ? 8 : 10); n++)
+                if (selected.Contains(n)) Transfer(source, -1, target with { Number = n }, -1, false);
+        for (int n = 1; n <= (target.Cross ? 8 : 10); n++)
         {
+            if (!selected.Contains(n)) continue;
             ImGui.PushID(1000 + n); Preview(target with { Number = n }); ImGui.PopID();
         }
-        int count = editor.Changes.Count;
+        int count = editor.ChangeCount;
         ImGui.Separator(); ImGui.TextUnformatted($"{T("Pending")}: {count}");
         ImGui.BeginDisabled(count == 0);
         if (ImGui.Button(T("Apply"))) requestApply = true;
@@ -260,8 +265,11 @@ public sealed class Plugin : IDalamudPlugin
         bool pvp = b.Pvp, cross = b.Cross;
         if (ImGui.Checkbox("PvP", ref pvp)) b = b with { Pvp = pvp };
         ImGui.SameLine(); if (ImGui.Checkbox(T("Cross"), ref cross)) b = b with { Cross = cross, Number = Math.Min(b.Number, cross ? 8 : 10) };
-        int jobId = b.Job;
-        string label = b.Job == 0 ? T("Shared") : jobs.FirstOrDefault(x => x.Id == jobId).Name ?? b.Job.ToString();
+        string? label = b.Job == 0 ? T("Shared") : null;
+        if (b.Job != 0)
+            foreach (var job in jobs)
+                if (job.Id == b.Job) { label = job.Name; break; }
+        label ??= b.Job.ToString();
         ImGui.SetNextItemWidth(260);
         if (ImGui.BeginCombo("##job", label))
         {
@@ -274,12 +282,19 @@ public sealed class Plugin : IDalamudPlugin
     }
     private void Preview(Bar bar)
     {
+        if (readErrors.TryGetValue(bar, out var error)) { ImGui.TextWrapped(T(error)); return; }
         try
         {
             Ensure(bar);
-            ImGui.Button($"{(bar.Pvp ? "PvP" : "PvE")} / {T(bar.Cross ? "Cross" : "Normal")} {bar.Number}###bar", new Vector2(0, 28));
+            // Only the localized kind, mode and visible number affect the button label.
+            barLabels ??= [];
+            var kind = T(bar.Cross ? "Cross" : "Normal");
+            var key = (kind, bar.Pvp, bar.Number);
+            if (!barLabels.TryGetValue(key, out var label))
+                barLabels[key] = label = $"{(bar.Pvp ? "PvP" : "PvE")} / {kind} {bar.Number}###bar";
+            ImGui.Button(label, new Vector2(0, 28));
             DragDrop(bar, -1);
-            var slots = editor.View(bar);
+            var slots = editor.Preview(bar, out var before);
             if (bar.Cross)
             {
                 var start = ImGui.GetCursorPos();
@@ -287,17 +302,24 @@ public sealed class Plugin : IDalamudPlugin
                 for (int i = 0; i < 16; i++)
                 {
                     int group = i / 4, index = i % 4;
-                    Vector2[] positions = [new(1, 2), new(2, 1), new(0, 1), new(1, 0)];
-                    ImGui.SetCursorPos(start + new Vector2(group * 114, 0) + positions[index] * 34);
-                    SlotButton(bar, i, slots[i]);
+                    ImGui.SetCursorPos(start + new Vector2(group * 114, 0) + CrossPositions[index] * 34);
+                    SlotButton(bar, i, slots[i], slots[i] != before[i]);
                 }
                 ImGui.SetCursorPos(start + new Vector2(0, 110)); ImGui.Dummy(new Vector2(450, 1));
             }
-            else for (int i = 0; i < slots.Length; i++) { if (i % 6 != 0) ImGui.SameLine(); SlotButton(bar, i, slots[i]); }
+            else for (int i = 0; i < slots.Length; i++) { if (i % 6 != 0) ImGui.SameLine(); SlotButton(bar, i, slots[i], slots[i] != before[i]); }
         }
         catch (Exception ex) { ImGui.TextWrapped(T(ex is InvalidOperationException ? ex.Message : "Error")); }
     }
-    private void SlotButton(Bar bar, int i, Slot slot)
+    private ISharedImmediateTexture Icon(uint id)
+    {
+        icons ??= [];
+        if (icons.TryGetValue(id, out var shared)) return shared;
+        shared = textures.GetFromGameIcon(new GameIconLookup(id));
+        if (icons.Count < 4096) icons.Add(id, shared);
+        return shared;
+    }
+    private void SlotButton(Bar bar, int i, Slot slot, bool changed)
     {
         if (!descriptions.TryGetValue(slot, out var info))
         {
@@ -306,9 +328,9 @@ public sealed class Plugin : IDalamudPlugin
             if (fontNames.Count < 4096 && fontNames.Add(info.Name)) fontsDirty = true;
             if (descriptions.Count < 4096) descriptions[slot] = info;
         }
-        var texture = info.Icon == 0 ? null : textures.GetFromGameIcon(new GameIconLookup(info.Icon)).GetWrapOrDefault();
+        // Only the shared reference is cached. Resolve the current wrap on every draw.
+        var texture = info.Icon == 0 ? null : Icon(info.Icon).GetWrapOrDefault();
         ImGui.PushID(i);
-        bool changed = editor.Changed(bar, i);
         if (changed) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.15f, 0.48f, 0.52f, 1));
         if (texture != null) ImGui.ImageButton(texture.Handle, new Vector2(30));
         else ImGui.Button(slot.IsEmpty ? "-" : (i + 1).ToString(), new Vector2(36));

@@ -33,3 +33,30 @@ FFXIVClientStructs SDK APIs and upstream source documentation were consulted; lo
 ## 1.0.0.1 regression checks
 
 Normal and cross bars, both transfer directions, exact-ID preservation, whole-bar moves, destination failure without source deletion and one local save per batch pass. The production UI/apply harness keeps its command provider enabled while running cross-mode transfers and asserts that neither command planning nor command sending is invoked. Same-mode command copy success/timeout behavior still passes. User withdrew the requested PvE-skill exclusion; no such filter is implemented. Cross-mode notice was rendered and inspected. API/storage backend unchanged; live-game execution remains unverified.
+
+## 1.0.0.3 — 2026-12-12
+
+Release x64 with .NET SDK 10.0.401, Dalamud API 15 and locked restore passed with zero plugin warnings/errors. 525 managed and 2,505 native ImGui, glyph and production-flow assertions passed. The UI test project still reports MSB3246 from its native DLL wildcard. The 10 software-rendered bitmaps, including seven languages, staged, cross and cross-mode views, matched the baseline byte for byte.
+
+### Preview measurements
+
+Compared the 1.0.0.2 source at e4dd49c with this update using the same Release test harness. Run the UI project with an output directory and --bench, DOTNET_TieredCompilation=0, 1440 by 900, Japanese, native ImGui NewFrame / plugin Draw / Render, synthetic hotbars, no bitmap export in the measured loop. Each process warms 60 iterations, then takes the median of 5 batches of 500 frames or 1,000 move/undo pairs. Allocation counts come from GC.GetAllocatedBytesForCurrentThread. The normal case has two bars and no changes. The cross case has two preview panes plus eight selected targets, eight staged whole copies and nine distinct bars. The separate icon cases use DispatchProxy for the provider, shared texture and wrap. Those totals include proxy overhead and do not predict live texture costs.
+
+| Case | Before B/op | After B/op |
+| --- | ---: | ---: |
+| Normal 24 slots, placeholders | 976 | 240 |
+| Cross 160 slots, placeholders | 14,176 | 240 |
+| Normal 24 slots, proxy icons | 4,432 | 2,160 |
+| Cross 160 slots, proxy icons | 37,216 | 13,040 |
+| One slot move and undo, 128 bars loaded | 20,272 | 5,088 |
+
+Both versions read 2 or 9 bars on initial display and 0 additional bars or names on repeat frames. Preview writes were 0. The warm provider lookup count per frame went from 24 or 160 to 0. Wrap/handle accesses remained 24 or 160. Separate tests exercise loading placeholders, subsequent icon display and reset. Shared references are session-scoped and capped at 4,096. Labels use the localized bar kind, mode and number, independent of job.
+
+In the final 10 paired runs (alternating launch order, runner affinity mask 0x40), median elapsed microseconds per operation in table order were 25.09 to 24.42, 69.51 to 58.82, 24.57 to 24.88, 65.27 to 60.36 and 10.98 to 3.50. Shorter runs varied substantially under background load and sometimes reversed the frame timing comparisons. The consistent improvements were allocations and call counts. No in-game FPS claim is made.
+
+### Data safety and scope
+
+- Synthetic two-bar local move pre-journal guard reads fell from 4 to 2. Both changed bars still write one slot each. Unchanged source conflicts still abort before journaling or mutation. Real local application retains its post-journal validation and destination readback before clearing any source. Command success, timeout without retries and exact PvE/PvP local moves passed.
+- Configuration fixture 9 saves / 271 logical bytes. Concurrent and shutdown fixture 3 saves / 87 logical bytes. Eight unchanged periods added zero writes. Logout, restart, bounded retries, three backups and recovery passed.
+- SHA-256 checks covered the four shared template files, both in-repository common UI copies, configuration store, localization, fonts, test renderer and the embedded trailing tab block. All 11 matched the starting values. No new dependencies, storage format changes, game action execution or packet code.
+- Testing was offline with synthetic bars and textures. Actual client hotbar reads, icons, file-save completion and relog persistence remain unverified. No installed DLL or character data was modified.

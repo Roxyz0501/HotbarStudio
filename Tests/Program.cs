@@ -50,7 +50,34 @@ foreach (bool pvp in new[] { false, true }) foreach (bool cross in new[] { false
     Throws(() => e.Transfer(a, -1, shape, -1, false), "SizeMismatch");
     e.Transfer(a, 0, shape, shape.Count - 1, false); Check(e.View(shape)[^1].Id == 100, "Cross-kind single slot");
     Throws(() => e.Transfer(a, count, b, 0, false), "Invalid");
-    e.Reset(); Check(e.Changes.Count == 0 && !e.Bars.Any() && !e.RequiresLocalWrites, "Reset clears staged data and route");
+    e.Reset(); Check(e.ChangeCount == 0 && e.Changes.Count == 0 && !e.Bars.Any() && !e.RequiresLocalWrites, "Reset clears staged data and route");
+
+    var first = Values(count, 100); first[0] = new Slot(7, 0);
+    e.Load(a, first); e.Load(b, y);
+    var preview = e.Preview(b, out var before);
+    e.Transfer(a, -1, b, -1, false);
+    Check(preview.SequenceEqual(y) && before.SequenceEqual(y), "In-progress draw keeps original array");
+    Check(e.ChangeCount == 1 && e.Changed(b, 0) && !e.View(b)[0].IsEmpty, "Nonempty zero ID retained");
+    e.Transfer(a, 1, a, 2, true);
+    Check(e.ChangeCount == 2 && e.View(b).SequenceEqual(first), "Whole copy independent of later source move");
+    e.Undo();
+    Check(e.ChangeCount == 1 && e.View(a).SequenceEqual(first), "Undo preserves earlier edit");
+    var guards = e.Prepare(out var edits);
+    Check(guards.Length == 2 && edits.Count == 1 && edits[0].Bar == b && guards[0].Bar == a, "Guard unchanged source but journal only changed target");
+    edits[0].After[0] = default; guards[0].Before[0] = default;
+    Check(e.View(b)[0] == first[0] && !e.Changed(a, 0), "Apply snapshots are isolated");
+    e.Restore(b, y);
+    Check(e.ChangeCount == 0 && !e.Changed(b, 0), "Restore clears dirty state");
+    e.Restore(b, first); first[0] = default;
+    Check(e.ChangeCount == 1 && !e.View(b)[0].IsEmpty, "Restored values isolated");
+    e.Undo();
+    Check(e.ChangeCount == 0 && e.RequiresLocalWrites, "Undo after restore keeps conservative route");
+    e.Transfer(a, 1, b, 1, false);
+    e.Load(other, y);
+    e.Transfer(other, 1, b, 1, false);
+    Check(e.ChangeCount == 0 && e.Changes.Count == 0, "Copy back to original clears dirty state");
+    e.Undo(); e.Undo();
+    Check(e.ChangeCount == 0 && e.Loaded(other) && e.RequiresLocalWrites, "Undo preserves later loads and cross-mode guard");
 }
 var root = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
 string path = Path.Combine(root, "config.json");
@@ -76,6 +103,34 @@ using (var bad = new ConfigurationStore(Path.Combine(root, "failed.json"), fault
 Check(attempts == 3, "Dispose does not retry exhausted writes");
 var disposed = new ConfigurationStore(Path.Combine(root, "disposed.json")); disposed.Edit(c => c.Language = "ko"); disposed.Dispose();
 long disposedWrites = disposed.Writes; disposed.Edit(c => c.Language = "de"); disposed.Flush(); Check(disposed.Writes == disposedWrites && disposed.Value.Language == "ko", "No changes after dispose");
+// A second edit that starts while a save is in progress must survive for the next flush.
+using (var entered = new ManualResetEventSlim())
+using (var resume = new ManualResetEventSlim())
+{
+    var file = Path.Combine(root, "concurrent.json");
+    var concurrent = new ConfigurationStore(file, fault: step =>
+    {
+        if (step != "write") return;
+        entered.Set();
+        if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+    });
+    concurrent.Edit(c => c.Language = "ja");
+    var writing = Task.Run(concurrent.Flush);
+    Check(entered.Wait(TimeSpan.FromSeconds(10)), "First flush reached write");
+    var editing = Task.Run(() => concurrent.Edit(c => c.Language = "ko"));
+    resume.Set();
+    Task.WaitAll(writing, editing);
+    Check(concurrent.Pending && concurrent.Writes == 1, "Second edit pending");
+    Parallel.For(0, 8, _ => concurrent.Flush());
+    Check(concurrent.Writes == 2 && !concurrent.Pending, "Concurrent flushes save once");
+    var time = Environment.TickCount64 + 120000;
+    for (int i = 0; i < 8; i++) concurrent.Tick(time + i * 60000);
+    Check(concurrent.Writes == 2, "Unchanged periods skip writes");
+    concurrent.Edit(c => c.Language = "de"); concurrent.Dispose();
+    using var reopened = new ConfigurationStore(file);
+    Check(concurrent.Writes == 3 && reopened.Value.Language == "de", "Exit flush persisted across restart");
+    Console.WriteLine($"Concurrent fixture: {concurrent.Writes} writes, {concurrent.LogicalBytes} logical bytes");
+}
 var dict = (Dictionary<string, string[]>)typeof(Loc).GetField("Text", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
 foreach (var row in dict) { Check(row.Value.Length == 7, "Seven languages: " + row.Key); foreach (var code in Loc.Codes) Check(!string.IsNullOrWhiteSpace(Loc.Get(code, row.Key)), "Translation " + code + row.Key); }
 Console.WriteLine($"PASS: {checks} checks. Fixtures: {root}");

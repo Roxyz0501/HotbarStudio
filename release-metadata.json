@@ -1,8 +1,8 @@
 {
-  "version": "1.0.0.2",
+  "version": "1.0.0.3",
   "api": 15,
-  "bytes": 60826,
-  "sha256": "5960A2AD85D67E02996D173DFF66813D72492BE22B2402EC965D6FB65E3350E2",
+  "bytes": 62195,
+  "sha256": "C37E3AB171F9ED9DA741C3CD69E28D9D09559CF7146EFD552C6FBC6197BE85F2",
   "files": [
     "HotbarStudio.dll",
     "HotbarStudio.json",

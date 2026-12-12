@@ -34,6 +34,12 @@ unsafe class Program
     var textures = new Dictionary<ulong,(nint,int,int)>();
     for(int i=0;i<io.Fonts.Textures.Size;i++) { byte* pixels; int w=0,h=0,bpp=0; io.Fonts.GetTexDataAsRGBA32(i,&pixels,&w,&h,&bpp); io.Fonts.SetTexID(i,new ImTextureID((ulong)i+1)); textures[(ulong)i+1]=((nint)pixels,w,h); }
     void Frame() { ImGui.NewFrame(); Invoke("Draw"); ImGui.Render(); }
+    if (args.Contains("--bench"))
+    {
+        PreviewBench.Run(plugin, editor, game, Set);
+        settings.Dispose(); fonts.Dispose(); ImGui.DestroyContext(); foreach (var pin in Dummy.Pins) pin.Free();
+        return;
+    }
     Frame(); Frame(); int reads=game.Reads;
     foreach(var code in Loc.Codes) { settings.Edit(c=>c.Language=code); Frame(); Frame(); Renderer.Render(ImGui.GetDrawData(),textures,Path.Combine(output,code+".bmp")); Check(ImGui.GetDrawData().TotalVtxCount>0,"Render "+code); }
     Check(game.Reads==reads,"Unchanged preview does not reread hotbars");
@@ -47,6 +53,8 @@ unsafe class Program
     Check(editor.Changes.Count==2,"Production slot move stages two bars");
     Frame(); Renderer.Render(ImGui.GetDrawData(),textures,Path.Combine(output,"staged.bmp"));
     Set("fontsDirty",false); Set("requestApply",true); Invoke("Update",new object?[]{null});
+    Console.WriteLine($"Local move: {game.GuardReads} pre-journal bar reads, {game.Writes} writes.");
+    Check(game.GuardReads==2,"Each loaded bar checked once before journaling");
     Check(game.Writes==2 && editor.Changes.Count==0,"Apply verified and staging reset");
     Check(Directory.EnumerateFiles(Dummy.DirectoryPath,"*.jsonl",SearchOption.AllDirectories).Count()==1,"Journal persisted once per operation");
     Set("source",new Bar(false,19,true,1)); Set("target",new Bar(false,0,true,2)); Frame(); Frame();
@@ -75,6 +83,33 @@ unsafe class Program
         Check(!moving || game.Read(pve).All(s=>s.IsEmpty),"Cross-mode source cleared after destination");
     }
     Frame(); Frame(); Renderer.Render(ImGui.GetDrawData(),textures,Path.Combine(output,"cross-mode.bmp"));
+    Invoke("Reset");
+    var from = new Bar(false,19,false,7); var to = new Bar(true,0,false,7);
+    Set("source",from); Set("target",to);
+    int loaded = game.Reads; Frame(); Frame();
+    Check(game.Reads == loaded + 2, "Two fresh bars; no second-frame reads");
+    Invoke("Transfer",from,0,to,0,false);
+    game.EditOutsidePlugin(from);
+    int sent = game.Sent, written = game.Writes;
+    int journals = Directory.EnumerateFiles(Dummy.DirectoryPath,"*.jsonl",SearchOption.AllDirectories).Count();
+    Set("fontsDirty",false); Set("requestApply",true); Invoke("Update",new object?[]{null});
+    Check(game.Sent == sent && game.Writes == written && editor.ChangeCount == 1,"Stale unedited copy source blocks apply");
+    Check(Directory.EnumerateFiles(Dummy.DirectoryPath,"*.jsonl",SearchOption.AllDirectories).Count()==journals,"Conflict precedes journal");
+    Invoke("Reset");
+    Set("textures",DispatchProxy.Create<ITextureProvider,PreviewTexture>()); game.Icons = true;
+    PreviewTexture.Loading = true; Frame();
+    Check(PreviewTexture.Lookups == 24 && PreviewTexture.Handles == 0,"Unready icons show placeholders");
+    PreviewTexture.Loading = false; Frame(); Frame();
+    Check(PreviewTexture.Lookups == 24 && PreviewTexture.Handles == 48,"Icons become visible without another provider lookup");
+    Invoke("Reset"); Frame();
+    Check(PreviewTexture.Lookups == 48 && PreviewTexture.Handles == 72,"Reset refreshes icon references");
+    settings.Flush();
+    settings.Edit(c=>c.Language="fr");
+    long saves = settings.Writes;
+    Invoke("Logout",0,0);
+    Check(settings.Writes == saves+1 && !settings.Pending && !editor.Bars.Any(),"Logout flushes and clears the session");
+    using (var reopened = new ConfigurationStore(Path.Combine(output,"settings.json")))
+        Check(reopened.Value.Language == "fr" && reopened.Writes == 0, "Reopen preserves logout selection without rewriting");
     settings.Dispose(); fonts.Dispose(); ImGui.DestroyContext(); foreach(var pin in Dummy.Pins) pin.Free();
     Console.WriteLine($"PASS {checks} glyph, rendering and production-flow checks.");
  }
@@ -83,16 +118,19 @@ internal sealed class FakeGame : IGameBars
 {
  public ulong Identity => 123;
  public bool Ready => true;
- public int Reads,Writes,Sent,CommandRequests;
+ public int Reads,Writes,Sent,CommandRequests,GuardReads;
  public bool CommandMode,CommandSuccess;
  private Change? commandChange;
  private readonly Dictionary<Bar,Slot[]> bars=[];
  public Slot[] Read(Bar b) { Reads++; if(!bars.TryGetValue(b,out var s)) bars[b]=s=Enumerable.Range(0,b.Count).Select(i=>new Slot(1,(uint)(100+b.Job*10+i))).ToArray(); return s.ToArray(); }
- public void Check(ulong owner,IReadOnlyList<Change> changes) { foreach(var c in changes) if(!Read(c.Bar).SequenceEqual(c.Before)) throw new InvalidOperationException("Conflict"); }
+ public void EditOutsidePlugin(Bar b) => bars[b][0] = new Slot(1,999);
+ public void Check(ulong owner,IReadOnlyList<Change> changes) { GuardReads += changes.Count; foreach(var c in changes) if(!Read(c.Bar).SequenceEqual(c.Before)) throw new InvalidOperationException("Conflict"); }
  public void ApplyLocal(ulong owner,IReadOnlyList<Change> changes) => BatchApplier.Apply(changes,Read,(b,i,s)=>{bars[b][i]=s;Writes++;},()=>{});
  public string? WholeCopyCommand(Change target,IEnumerable<Bar> sources) { CommandRequests++; commandChange=target; return CommandMode?"/crosshotbar copy PLD 1 share 2":null; }
  public void Send(string command) { Sent++; if(CommandSuccess && commandChange is {} c) bars[c.Bar]=c.After.ToArray(); }
- public (string Name,uint Icon) Describe(Slot slot)=>("Action "+slot.Id,0);
+ public bool Icons;
+ public int Descriptions;
+ public (string Name,uint Icon) Describe(Slot slot) { Descriptions++; return ("Action "+slot.Id,Icons ? slot.Id : 0u); }
 }
 public unsafe class Dummy : DispatchProxy
 {
