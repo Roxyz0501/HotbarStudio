@@ -6,6 +6,8 @@ Original Dalamud API 15 plugin by **Roxyz0501**. Open with `/hotbarstudio`.
 
 通常ホットバー／クロスホットバーの共通・各クラス／ジョブ・PvP保存内容を左右にプレビューし、アイコン1枠またはバー全体をコピー・移動します。コピー先の番号を複数選ぶと同じ内容をまとめてコピーできます。
 
+`/hotbarstudio` でウィンドウを開きます。「設定」の右にある「コマンド」タブでは、行の右端のアイコンでこのコマンドをコピーできます。
+
 1. コピー元・コピー先のモード、ジョブ、バー番号を選択。
 2. アイコンまたはバー見出しをドラッグ。コピー／移動を切り替えられます。
 3. 変更した枠とコピー先プレビューを確認し「変更を適用」。コピー先は上書きされます。
@@ -19,6 +21,8 @@ Original Dalamud API 15 plugin by **Roxyz0501**. Open with `/hotbarstudio`.
 **初版プレビュー。ゲーム実機でのHOTBAR.DAT保存、再ログイン後の保持、特殊バー状態は未検証です。** 合成データの編集・保存・失敗時の動作と、実際のImGui描画／ドラッグ処理をバックグラウンドで検証しています。実機未検証を検証済みとは扱いません。
 
 ## English
+
+Open the window with `/hotbarstudio`. In the Commands tab next to Settings, click the icon at the end of the row to copy the command.
 
 Side-by-side previews of normal/cross, shared/job and PvP hotbars. Drag slots or entire bar headers to stage copies or moves. Select multiple destination bar numbers to copy a bar to all of them. Apply explicitly after reviewing; existing destination contents are overwritten. No action execution or custom packet sending.
 

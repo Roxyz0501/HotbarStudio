@@ -20,7 +20,11 @@ unsafe class Program
     object? Invoke(string name, params object?[] parameters) => type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(plugin,parameters);
     var editor = new Editor(); var game = new FakeGame();
     var settings = new ConfigurationStore(Path.Combine(output,"settings.json")); settings.Edit(c=>c.Language="ja");
-    var fonts = new LocalizedFonts(DispatchProxy.Create<IFontAtlas,Dummy>(), ["Paladin", "ナイト"]);
+    var commandsTab = Plugin.CreateCommandsTab();
+    Set("commandsTab", commandsTab);
+    string[] fixedFontText = ["Paladin", "ナイト", .. Loc.Codes.Select(commandsTab.GetFontText)];
+    Set("fixedFontText", fixedFontText);
+    var fonts = new LocalizedFonts(DispatchProxy.Create<IFontAtlas,Dummy>(), fixedFontText);
     Set("pi",pi); Set("editor",editor); Set("game",game); Set("settings",settings); Set("fonts",fonts);
     Set("textures",DispatchProxy.Create<ITextureProvider,Dummy>()); Set("log",DispatchProxy.Create<IPluginLog,Dummy>());
     Set("jobs", new (int Id,string Name)[] { (19,"ナイト (PLD)"),(24,"白魔道士 (WHM)") });
@@ -30,7 +34,7 @@ unsafe class Program
     io.Fonts.Build();
     int checks=0;
     void Check(bool condition,string label) { checks++; if(!condition) throw new Exception(label); }
-    foreach(var f in Dummy.Fonts) foreach(char c in Loc.FontText.Distinct().Where(c=>!char.IsControl(c))) Check(f.FindGlyphNoFallback(c)!=null,"Glyph "+c);
+    foreach(var f in Dummy.Fonts) foreach(char c in (Loc.FontText + string.Concat(fixedFontText)).Distinct().Where(c=>!char.IsControl(c))) Check(f.FindGlyphNoFallback(c)!=null,"Glyph "+c);
     var textures = new Dictionary<ulong,(nint,int,int)>();
     for(int i=0;i<io.Fonts.Textures.Size;i++) { byte* pixels; int w=0,h=0,bpp=0; io.Fonts.GetTexDataAsRGBA32(i,&pixels,&w,&h,&bpp); io.Fonts.SetTexID(i,new ImTextureID((ulong)i+1)); textures[(ulong)i+1]=((nint)pixels,w,h); }
     void Frame() { ImGui.NewFrame(); Invoke("Draw"); ImGui.Render(); }
@@ -43,7 +47,9 @@ unsafe class Program
     Frame(); Frame(); int reads=game.Reads;
     foreach(var code in Loc.Codes) { settings.Edit(c=>c.Language=code); Frame(); Frame(); Renderer.Render(ImGui.GetDrawData(),textures,Path.Combine(output,code+".bmp")); Check(ImGui.GetDrawData().TotalVtxCount>0,"Render "+code); }
     Check(game.Reads==reads,"Unchanged preview does not reread hotbars");
-    settings.Edit(c=>c.Language="ja"); Frame();
+    settings.Edit(c=>c.Language="ja"); Frame(); Frame();
+    CommandTabChecks.Run(Frame, () => Invoke("Draw"), settings, game, Check,
+        name => Renderer.Render(ImGui.GetDrawData(),textures,Path.Combine(output,name+".bmp")));
     // Actual mouse drag from source slot 1 into destination slot 1 in the rendered production window.
     io.AddMousePosEvent(86,320); Frame(); io.AddMouseButtonEvent(0,true); Frame(); io.AddMousePosEvent(110,320); Frame(); io.AddMousePosEvent(630,320); Frame(); Frame(); io.AddMouseButtonEvent(0,false); Frame(); Frame();
     Check(editor.Changes.Count==1,"Native ImGui drag delivered a slot copy");

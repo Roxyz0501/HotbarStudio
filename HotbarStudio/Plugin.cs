@@ -23,6 +23,15 @@ public sealed class Plugin : IDalamudPlugin
     private readonly HashSet<string> fontNames = [];
     private bool fontsDirty;
     private readonly CancellationTokenRegistration shutdown, unloading;
+    private const string CommandName = "/hotbarstudio";
+    internal static StandardPluginCommands CreateCommandsTab() => new(
+        new PluginCommand(CommandName, new InfoText(
+            "Open the Hotbar Studio window.", "Hotbar Studioのウィンドウを開きます。",
+            "Öffnet das Fenster von Hotbar Studio.", "Ouvre la fenêtre de Hotbar Studio.",
+            "Hotbar Studio 창을 엽니다.", "打开 Hotbar Studio 窗口。", "開啟 Hotbar Studio 視窗。")));
+    private readonly StandardPluginCommands commandsTab = CreateCommandsTab();
+    private Action? drawCommands;
+    private readonly string[] fixedFontText;
     private static readonly PluginDependency[] Dependencies = [];
     private readonly StandardPluginInfo info = new(Dependencies);
     private readonly Editor editor = new();
@@ -59,8 +68,9 @@ public sealed class Plugin : IDalamudPlugin
             settings.Edit(c => c.Language = code);
         }
         jobs = data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>().Where(j => j.RowId is > 0 and <= 42 && !string.IsNullOrWhiteSpace(j.Abbreviation.ToString())).Select(j => ((int)j.RowId, j.Name.ToString() + " (" + j.Abbreviation.ToString() + ")")).ToArray();
-        fonts = new(pi.UiBuilder.FontAtlas, jobs.Select(j => j.Name));
-        if (!commands.AddHandler("/hotbarstudio", new CommandInfo((_, _) => Open()) { HelpMessage = "Hotbar Studio" })) throw new InvalidOperationException("Command collision");
+        fixedFontText = [.. jobs.Select(j => j.Name), .. Loc.Codes.Select(commandsTab.GetFontText)];
+        fonts = new(pi.UiBuilder.FontAtlas, fixedFontText);
+        if (!commands.AddHandler(CommandName, new CommandInfo((_, _) => Open()) { HelpMessage = "Hotbar Studio" })) throw new InvalidOperationException("Command collision");
         pi.UiBuilder.Draw += Draw; pi.UiBuilder.OpenMainUi += Open; pi.UiBuilder.OpenConfigUi += Open;
         framework.Update += Update; client.Logout += Logout;
         shutdown = lifecycle.GameShuttingDownToken.Register(settings.Flush);
@@ -81,7 +91,7 @@ public sealed class Plugin : IDalamudPlugin
         if (fontsDirty)
         {
             fontsDirty = false;
-            var next = new LocalizedFonts(pi.UiBuilder.FontAtlas, jobs.Select(j => j.Name).Concat(fontNames));
+            var next = new LocalizedFonts(pi.UiBuilder.FontAtlas, fixedFontText.Concat(fontNames));
             fonts.Dispose(); fonts = next;
         }
         if (owner != 0 && owner != game.Identity) { Reset(); owner = 0; status = "CharacterChanged"; }
@@ -162,7 +172,9 @@ public sealed class Plugin : IDalamudPlugin
                     var code = StandardPluginTabs.DrawLanguageSelector(T("Language"), "", settings.Value.Language!);
                     if (code != null) settings.Edit(c => c.Language = code);
                 }, T("Support"), () => StandardPluginTabs.DrawSupportContent("Hotbar Studio", T("Donate"), "Roxyz0501", "Ko-fi"),
-                    StandardPluginInfo.Title(settings.Value.Language!), Dependencies.Length == 0 ? null : () => info.Draw(pi, settings.Value.Language!));
+                    StandardPluginInfo.Title(settings.Value.Language!), Dependencies.Length == 0 ? null : () => info.Draw(pi, settings.Value.Language!),
+                    commandsLabel: StandardPluginCommands.Title(settings.Value.Language!),
+                    drawCommands: drawCommands ??= () => commandsTab.Draw(settings.Value.Language!));
                 ImGui.EndTabBar();
             }
         }
@@ -358,7 +370,7 @@ public sealed class Plugin : IDalamudPlugin
         if (disposed) return; disposed = true;
         framework.Update -= Update; client.Logout -= Logout;
         pi.UiBuilder.Draw -= Draw; pi.UiBuilder.OpenMainUi -= Open; pi.UiBuilder.OpenConfigUi -= Open;
-        commands.RemoveHandler("/hotbarstudio"); shutdown.Dispose(); unloading.Dispose();
+        commands.RemoveHandler(CommandName); shutdown.Dispose(); unloading.Dispose();
         settings.Dispose(); fonts.Dispose(); Reset();
     }
 }

@@ -1,0 +1,4 @@
+# Keep the shared Dalamud sources byte-identical on Windows checkouts.
+HotbarStudio/StandardPluginCommands.cs text eol=lf
+HotbarStudio/StandardPluginInfo.cs text eol=lf
+HotbarStudio/StandardPluginTabs.cs text eol=lf

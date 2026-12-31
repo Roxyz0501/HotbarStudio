@@ -60,3 +60,14 @@ In the final 10 paired runs (alternating launch order, runner affinity mask 0x40
 - Configuration fixture 9 saves / 271 logical bytes. Concurrent and shutdown fixture 3 saves / 87 logical bytes. Eight unchanged periods added zero writes. Logout, restart, bounded retries, three backups and recovery passed.
 - SHA-256 checks covered the four shared template files, both in-repository common UI copies, configuration store, localization, fonts, test renderer and the embedded trailing tab block. All 11 matched the starting values. No new dependencies, storage format changes, game action execution or packet code.
 - Testing was offline with synthetic bars and textures. Actual client hotbar reads, icons, file-save completion and relog persistence remain unverified. No installed DLL or character data was modified.
+
+## 1.0.0.4 — Commands and plugin listing
+
+The sole input handler registers /hotbarstudio, ignores arguments and opens the window. The game commands generated when applying edits are excluded. The command entry uses the registration constant and seven translations. Its complete glyph set is included in both initial and rebuilt font atlases.
+
+- The three StandardPluginCommands, StandardPluginTabs and StandardPluginInfo sources match the workspace templates byte for byte. No plugin dependencies are defined.
+- A native ImGui context running the production Draw method logged the editor and history tabs, then Settings, Commands, Language settings and Support in each of the seven languages. The command table had three columns and a single localized row. No information tab or subcommand column appeared.
+- In each language the test located the copy button in the draw data and clicked it. The test intercepted the ImGui clipboard callback and received exactly /hotbarstudio once per click. It left the OS clipboard untouched. No additional game reads, writes, command planning or sends occurred.
+- 525 managed checks and 2,676 glyph, UI and workflow checks passed. The UI harness retains its existing MSB3246 warning for the wildcard DLL reference. Locked restore and clean Release rebuild of the plugin succeeded with zero warnings and errors on .NET 10 and Dalamud API 15.
+- The ZIP contains the five expected files and the source and packaged bilingual Punchline and Description match exactly after JSON parsing. See PUBLICATION_STATE.md for public distribution checks.
+- No live game, actual character data or system clipboard was used. The existing live-game persistence limits still apply.
